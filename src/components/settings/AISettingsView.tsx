@@ -57,14 +57,14 @@ export const AISettingsView: React.FC = () => {
     try {
       const saved = await api.saveAiConfiguration({
         provider: 'google',
-        model: configuration?.model || 'gemini-2.5-flash',
+        model: configuration?.model || 'gemini-1.5-flash',
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
       });
       setConfiguration((current) => current ? { ...current, configured: true, model: saved.model } : {
         configured: true,
         provider: 'google',
         model: saved.model,
-        supportedModels: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+        supportedModels: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-1.5-flash'],
       });
       setApiKey('');
       setShowKey(false);
