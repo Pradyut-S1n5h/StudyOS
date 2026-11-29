@@ -824,3 +824,209 @@ async function startServer() {
 startServer().catch((err) => {
   console.error('[StudyOS] Failed to start server:', err);
 });
+
+
+// ===== DATABASE SETUP =====
+const dbPath = path.join(configDirectory, 'studyos.db');
+
+import('better-sqlite3').then(({ default: Database }) => {
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+
+  // Users table
+  db.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, passwordHash TEXT NOT NULL, name TEXT NOT NULL, isDemo BOOLEAN DEFAULT FALSE, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // User profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS user_profiles (userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, classGrade TEXT, goals TEXT, examDate TEXT, dailyStudyTime INTEGER DEFAULT 60, areasOfNeed TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Subjects table
+  db.exec("CREATE TABLE IF NOT EXISTS subjects (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, code TEXT, color TEXT NOT NULL, icon TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Chapters table
+  db.exec("CREATE TABLE IF NOT EXISTS chapters (id TEXT PRIMARY KEY, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, title TEXT NOT NULL, description TEXT, orderNum INTEGER DEFAULT 0, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Materials table
+  db.exec("CREATE TABLE IF NOT EXISTS materials (id TEXT PRIMARY KEY, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, title TEXT NOT NULL, sourceType TEXT NOT NULL DEFAULT 'pasted', content TEXT, fileName TEXT, characterCount INTEGER DEFAULT 0, wordCount INTEGER DEFAULT 0, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Quizzes table
+  db.exec("CREATE TABLE IF NOT EXISTS quizzes (id TEXT PRIMARY KEY, materialId TEXT REFERENCES materials(id) ON DELETE SET NULL, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, title TEXT NOT NULL, difficulty TEXT NOT NULL DEFAULT 'medium', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Quiz attempts table
+  db.exec("CREATE TABLE IF NOT EXISTS quiz_attempts (id TEXT PRIMARY KEY, quizId TEXT NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, score INTEGER NOT NULL, totalQuestions INTEGER NOT NULL, percentage REAL NOT NULL, timeSpentSeconds INTEGER NOT NULL, completedAt TEXT NOT NULL, weakConceptsIdentified TEXT DEFAULT '[]', answers TEXT NOT NULL DEFAULT '[]')");
+
+  console.log('[StudyOS] Database tables initialized.');
+});
+
+
+// ===== PASSWORD HELPERS =====
+const SALT_ROUNDS = 12;
+
+async function hashPassword(password) {
+  return await bcrypt.hash(password, SALT_ROUNDS);
+}
+
+async function comparePasswords(password, hash) {
+  return await bcrypt.compare(password, hash);
+}
+
+// ===== JWT HELPERS =====
+const jwtSecret = Buffer.from(process.env.JWT_SECRET || "studyos-jwt-secret-change-in-production", "base64");
+
+function signJwt(payload) {
+  return jwt.sign(payload, jwtSecret, { expiresIn: "24h" });
+}
+
+function verifyJwt(token) {
+  try {
+    return jwt.verify(token, jwtSecret);
+  } catch {
+    return null;
+  }
+}
+
+// ===== AUTHENTICATION MIDDLEWARE =====
+
+function authenticateToken(req, res, next) {
+  const cookie = req.cookies["studyos_session"];
+  if (!cookie) {
+    return res.status(401).json({ error: "Unauthorized - no session cookie" });
+  }
+  const payload = verifyJwt(cookie);
+  if (!payload) {
+    return res.status(401).json({ error: "Unauthorized - invalid session cookie" });
+  }
+  (req as any).user = { id: payload.userId, email: payload.email, isDemo: payload.isDemo };
+  next();
+}
+
+function requireAuth(req, res, next) {
+  if (!(req as any).user) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+  next();
+}
+
+
+// ===== AI CONFIGURATION =====
+const SUPPORTED_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"] as const;
+type AiConfiguration = { provider: "google"; model: typeof SUPPORTED_MODELS[number]; apiKey: string };
+const DEFAULT_MODEL: AiConfiguration["model"] = "gemini-3.8-flash";
+const MAX_AI_INPUT_CHARS = 15000;
+const AI_TIMEOUT_MS = 40000;
+const AI_RETRY_LIMIT = 2;
+const AI_RATE_WINDOW_MS = 60000;
+const AI_RATE_LIMIT = 20;
+let aiConfiguration: AiConfiguration | null = null;
+let ai: GoogleGenAI | null = null;
+let aiRequestCounts = new Map<string, { count: number; resetAt: number }>();
+
+async function getEncryptionKey() {
+  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
+  await chmod(configDirectory, 0o700);
+  try {
+    const key = await readFile(path.join(configDirectory, "ai-config.key"));
+    await chmod(path.join(configDirectory, "ai-config.key"), 0o600);
+    return key;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const key = randomBytes(32);
+    try {
+      await writeFile(path.join(configDirectory, "ai-config.key"), key, { flag: "wx", mode: 0o600 });
+      return key;
+    } catch (writeError) {
+      if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError;
+      return readFile(path.join(configDirectory, "ai-config.key"));
+    }
+  }
+}
+
+async function persistAiConfiguration(configuration) {
+  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
+  await chmod(configDirectory, 0o700);
+  if (!configuration) {
+    try {
+      await unlink(path.join(configDirectory, "ai-config.enc")).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    } catch (e) {
+      // ignore
+    }
+    return;
+  }
+  const key = await getEncryptionKey();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(configuration), "utf8"), cipher.final()]);
+  const temporaryPath = `${path.join(configDirectory, "ai-config.enc")}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(temporaryPath, JSON.stringify({ iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), data: encrypted.toString("hex") }), { mode: 0o600 });
+  await rename(temporaryPath, path.join(configDirectory, "ai-config.enc"));
+}
+
+async function loadAiConfiguration() {
+  try {
+    const [key, encryptedFile] = await Promise.all([getEncryptionKey(), readFile(path.join(configDirectory, "ai-config.enc"), "utf8")]);
+    const encrypted = JSON.parse(encryptedFile) as { iv: string; tag: string; data: string };
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(encrypted.iv, "hex"));
+    decipher.setAuthTag(Buffer.from(encrypted.tag, "hex"));
+    const plaintext = Buffer.concat([decipher.update(Buffer.from(encrypted.data, "hex")), decipher.final()]).toString("utf8");
+    const parsed = JSON.parse(plaintext) as AiConfiguration;
+    if (parsed.provider !== "google" || !SUPPORTED_MODELS.includes(parsed.model) || typeof parsed.apiKey !== "string" || !parsed.apiKey) {
+      throw new Error("Stored AI configuration is invalid");
+    }
+    aiConfiguration = parsed;
+    ai = new GoogleGenAI({ apiKey: parsed.apiKey });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("[StudyOS] AI configuration could not be loaded. Reconfigure AI in Settings.");
+    }
+  }
+  if (!aiConfiguration && process.env.GEMINI_API_KEY?.trim()) {
+    aiConfiguration = { provider: "google", model: DEFAULT_MODEL, apiKey: process.env.GEMINI_API_KEY.trim() };
+    ai = new GoogleGenAI({ apiKey: aiConfiguration.apiKey });
+  }
+}
+
+function getAiErrorStatus(error) {
+  if (!error || typeof error !== "object") return 0;
+  const status = "status" in error ? Number(error.status) : "statusCode" in error ? Number(error.statusCode) : 0;
+  return Number.isFinite(status) ? status : 0;
+}
+
+function isRetryable(error) {
+  if (!error || typeof error !== "object") return false;
+  const status = getAiErrorStatus(error);
+  const code = "code" in error ? String(error.code) : "";
+  return status === 408 || status === 429 || status >= 500 || ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(code);
+}
+
+async function generateAiContent(contents, generationConfig, requestSignal) {
+  if (!ai || !aiConfiguration) throw new Error("AI is not configured");
+  for (let attempt = 0; ; attempt += 1) {
+    if (requestSignal?.aborted) throw new Error("AI request was cancelled");
+    const controller = new AbortController();
+    const abortRequest = () => controller.abort();
+    requestSignal?.addEventListener("abort", abortRequest, { once: true });
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, AI_TIMEOUT_MS);
+    try {
+      return await ai.models.generateContent({
+        model: aiConfiguration.model,
+        contents,
+        config: { ...generationConfig, abortSignal: controller.signal },
+      });
+    } catch (error) {
+      if (requestSignal?.aborted) throw error;
+      if (attempt >= AI_RETRY_LIMIT || (!timedOut && !isRetryable(error))) {
+        if (timedOut) throw Object.assign(new Error("AI request timed out"), { code: "ETIMEDOUT" });
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+    } finally {
+      clearTimeout(timeout);
+      requestSignal?.removeEventListener("abort", abortRequest);
+    }
+  }
+}
+/* Health check */
+app.get('/api/health', (req, res) => { res.json({ status: 'ok', aiConfigured: !!aiConfiguration, provider: aiConfiguration?.provider || null, model: aiConfiguration?.model || null, time: new Date().toISOString() }); });

@@ -184,3 +184,25 @@ export interface StudyGoal {
   dailyMinutesTarget: number;
   weeklyQuizzesTarget: number;
 }
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  classGrade?: string;
+  goals?: string;
+  examDate?: string;
+  dailyStudyTime?: number;
+  areasOfNeed?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  profile: UserProfile;
+  isDemo: boolean;
+  createdAt: string;
+}

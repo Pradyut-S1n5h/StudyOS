@@ -13,18 +13,32 @@ import {
 import { addCalendarDays, localDateString } from './dates';
 
 const STORAGE_KEYS = {
-  SUBJECTS: 'studyos_subjects',
-  CHAPTERS: 'studyos_chapters',
-  MATERIALS: 'studyos_materials',
-  TASKS: 'studyos_tasks',
-  NOTES: 'studyos_notes',
-  QUIZZES: 'studyos_quizzes',
-  ATTEMPTS: 'studyos_attempts',
-  FLASHCARDS: 'studyos_flashcards',
-  SESSIONS: 'studyos_sessions',
-  GOAL: 'studyos_goal',
-  IS_INITIALIZED: 'studyos_is_initialized_v2',
+  SUBJECTS: 'subjects',
+  CHAPTERS: 'chapters',
+  MATERIALS: 'materials',
+  TASKS: 'tasks',
+  NOTES: 'notes',
+  QUIZZES: 'quizzes',
+  ATTEMPTS: 'attempts',
+  FLASHCARDS: 'flashcards',
+  SESSIONS: 'sessions',
+  GOAL: 'goal',
+  IS_INITIALIZED: 'is_initialized_v2',
+  USERS: 'users',
+  CURRENT_USER: 'current_user',
 };
+
+// User isolation: each user gets prefixed storage keys
+// Format: userId-storageKey
+const USER_STORAGE_PREFIX = 'studyos_user_';
+
+function prefixedKey(key: string, userId: string) {
+  return USER_STORAGE_PREFIX + userId + '_' + key;
+}
+
+function isValidUserId(id: string): boolean {
+  return typeof id === 'string' && id.length > 0 && !id.includes(' ');
+}
 
 function isValidImportedRecord(collection: string, value: any): boolean {
   const isText = (field: unknown) => typeof field === 'string';
@@ -405,9 +419,21 @@ export const INITIAL_GOAL: StudyGoal = {
 
 // Storage helper functions
 export const storage = {
+  // Get the current user ID (from session or default)
+  getCurrentUserId(): string {
+    const userId = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+    return isValidUserId(userId) ? userId : '';
+  },
+
   init() {
-    if (!localStorage.getItem(STORAGE_KEYS.IS_INITIALIZED)) {
-      this.clearAllData();
+    const userId = this.getCurrentUserId();
+    const prefixed = userId ? prefixedKey : (key: string) => key;
+    
+    // Initialize with user-specific keys if user is logged in
+    if (userId) {
+      localStorage.setItem(prefixed(STORAGE_KEYS.IS_INITIALIZED, userId), 'true');
+    } else {
+      localStorage.setItem(STORAGE_KEYS.IS_INITIALIZED, 'true');
     }
   },
 
@@ -427,34 +453,46 @@ export const storage = {
   },
 
   clearAllData() {
-    localStorage.setItem(STORAGE_KEYS.SUBJECTS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.CHAPTERS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.MATERIALS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.QUIZZES, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.ATTEMPTS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.FLASHCARDS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.NOTES, JSON.stringify([]));
-    localStorage.setItem(STORAGE_KEYS.GOAL, JSON.stringify(INITIAL_GOAL));
-    localStorage.setItem(STORAGE_KEYS.IS_INITIALIZED, 'true');
+    const userId = this.getCurrentUserId();
+    const base = userId ? prefixedKey : (key: string) => key;
+    
+    localStorage.setItem(base(STORAGE_KEYS.SUBJECTS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.CHAPTERS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.MATERIALS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.TASKS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.QUIZZES), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.ATTEMPTS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.FLASHCARDS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.SESSIONS), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.NOTES), JSON.stringify([]));
+    localStorage.setItem(base(STORAGE_KEYS.GOAL), JSON.stringify(INITIAL_GOAL));
+    if (userId) {
+      localStorage.setItem(prefixedKey(STORAGE_KEYS.IS_INITIALIZED, userId), 'true');
+    } else {
+      localStorage.setItem(STORAGE_KEYS.IS_INITIALIZED, 'true');
+    }
     window.dispatchEvent(new Event('studyos_storage_change'));
   },
 
   // Subjects
   getSubjects(): Subject[] {
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.SUBJECTS, userId) : STORAGE_KEYS.SUBJECTS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.SUBJECTS);
+      const data = localStorage.getItem(key);
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
     }
   },
   saveSubjects(subjects: Subject[]) {
-    localStorage.setItem(STORAGE_KEYS.SUBJECTS, JSON.stringify(subjects));
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.SUBJECTS, userId) : STORAGE_KEYS.SUBJECTS;
+    localStorage.setItem(key, JSON.stringify(subjects));
     window.dispatchEvent(new Event('studyos_storage_change'));
   },
   addSubject(subject: Omit<Subject, 'id' | 'createdAt'>): Subject {
+    const userId = this.getCurrentUserId();
     const subjects = this.getSubjects();
     const newSubject: Subject = {
       ...subject,
@@ -462,6 +500,11 @@ export const storage = {
       createdAt: new Date().toISOString(),
     };
     this.saveSubjects([...subjects, newSubject]);
+    // Also save user-specific version if logged in
+    if (userId) {
+      const key = prefixedKey(STORAGE_KEYS.SUBJECTS, userId);
+      localStorage.setItem(key, JSON.stringify([...subjects, newSubject]));
+    }
     return newSubject;
   },
   updateSubject(id: string, updates: Partial<Subject>): Subject | null {
@@ -483,41 +526,56 @@ export const storage = {
 
   // Chapters
   getChapters(): Chapter[] {
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.CHAPTERS, userId) : STORAGE_KEYS.CHAPTERS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.CHAPTERS);
+      const data = localStorage.getItem(key);
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
     }
   },
   saveChapters(chapters: Chapter[]) {
-    localStorage.setItem(STORAGE_KEYS.CHAPTERS, JSON.stringify(chapters));
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.CHAPTERS, userId) : STORAGE_KEYS.CHAPTERS;
+    localStorage.setItem(key, JSON.stringify(chapters));
     window.dispatchEvent(new Event('studyos_storage_change'));
   },
   addChapter(chapter: Omit<Chapter, 'id'>): Chapter {
+    const userId = this.getCurrentUserId();
     const chapters = this.getChapters();
     const newChapter: Chapter = {
       ...chapter,
       id: `chap-${Date.now()}`,
     };
     this.saveChapters([...chapters, newChapter]);
+    // Also save user-specific version if logged in
+    if (userId) {
+      const key = prefixedKey(STORAGE_KEYS.CHAPTERS, userId);
+      localStorage.setItem(key, JSON.stringify([...chapters, newChapter]));
+    }
     return newChapter;
   },
 
   // Materials
   getMaterials(): StudyMaterial[] {
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.MATERIALS, userId) : STORAGE_KEYS.MATERIALS;
     try {
-      const data = localStorage.getItem(STORAGE_KEYS.MATERIALS);
+      const data = localStorage.getItem(key);
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
     }
   },
   saveMaterials(materials: StudyMaterial[]) {
-    localStorage.setItem(STORAGE_KEYS.MATERIALS, JSON.stringify(materials));
+    const userId = this.getCurrentUserId();
+    const key = userId ? prefixedKey(STORAGE_KEYS.MATERIALS, userId) : STORAGE_KEYS.MATERIALS;
+    localStorage.setItem(key, JSON.stringify(materials));
     window.dispatchEvent(new Event('studyos_storage_change'));
   },
   addMaterial(mat: Omit<StudyMaterial, 'id' | 'createdAt' | 'updatedAt' | 'characterCount' | 'wordCount'>): StudyMaterial {
+    const userId = this.getCurrentUserId();
     const materials = this.getMaterials();
     const words = mat.content.trim() ? mat.content.trim().split(/\s+/).length : 0;
     const newMat: StudyMaterial = {
@@ -529,6 +587,11 @@ export const storage = {
       updatedAt: new Date().toISOString(),
     };
     this.saveMaterials([newMat, ...materials]);
+    // Also save user-specific version if logged in
+    if (userId) {
+      const key = prefixedKey(STORAGE_KEYS.MATERIALS, userId);
+      localStorage.setItem(key, JSON.stringify([newMat, ...materials]));
+    }
     return newMat;
   },
   updateMaterial(id: string, updates: Partial<StudyMaterial>): StudyMaterial | null {
