@@ -1,0 +1,49 @@
+# StudyOS Jekyll Configuration
+# GitHub Pages configuration for global deployment
+
+title: StudyOS
+description: AI-Powered Student Operating System
+baseurl: /StudyOS/  # <-- Set to your repository name for GitHub Pages
+url: https://Pradyut-S1n5h.github.io
+
+# Build settings
+markdown: kramdown
+theme: minima
+plugins:
+  - jekyll-feed
+  - jekyll-sitemap
+
+# Exclude from processing
+exclude:
+  - node_modules
+  - dist
+  - .git
+  - package-lock.json
+  - package.json
+  - vite.config.ts
+  - server.ts
+  - .env*
+  - *.log
+
+# Collections
+collections:
+  - pages
+
+# Defaults for collections
+defaults:
+  - scope:
+      path: ""
+      type: pages
+    values:
+      layout: null
+      permalink: /:path/
+
+# Remote theme (comment out if not using)
+# remote_theme: pmarsceill/jekyll-seo-tag
+
+# Google Analytics (optional)
+# google_analytics: G-XXXXXXXXXX
+
+# Build compression
+keep_files: false
+incremental: false
