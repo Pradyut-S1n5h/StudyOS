@@ -6,6 +6,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import bcrypt from 'bcryptjs';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
 
 dotenv.config();
 
@@ -17,7 +20,10 @@ app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
 app.use((req: Request, res: Response, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  const allowedOrigin = process.env.ALLOWED_ORIGIN || 'https://Pradyut-S1n5h.github.io';
+  res.header('Access-Control-Allow-Origin', allowedOrigin);
+  res.header('Access-Control-Allow-Credentials', 'true');
+  res.header('Vary', 'Origin');
   res.header('Access-Control-Allow-Headers', 'Content-Type');
   res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   if (req.method === 'OPTIONS') {
@@ -28,6 +34,7 @@ app.use((req: Request, res: Response, next) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
 
 const SUPPORTED_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'] as const;
 type AiConfiguration = { provider: 'google'; model: typeof SUPPORTED_MODELS[number]; apiKey: string };
@@ -882,7 +889,7 @@ async function comparePasswords(password, hash) {
 }
 
 // ===== JWT HELPERS =====
-const jwtSecret = Buffer.from(process.env.JWT_SECRET || "studyos-jwt-secret-change-in-production", "base64");
+const jwtSecret = process.env.JWT_SECRET || randomBytes(32).toString('hex');
 
 function signJwt(payload) {
   return jwt.sign(payload, jwtSecret, { expiresIn: "24h" });

@@ -74,6 +74,7 @@ class ApiService {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -109,7 +110,7 @@ class ApiService {
   }
 
   async getAiConfiguration(): Promise<AiConfigurationStatus> {
-    const response = await fetch(this.apiUrl('/api/ai/config'));
+    const response = await fetch(this.apiUrl('/api/ai/config'), { credentials: 'include' });
     if (!response.ok) throw new Error('AI settings could not be loaded from the server.');
     return response.json();
   }
@@ -119,6 +120,7 @@ class ApiService {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(configuration),
+      credentials: 'include',
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) throw new Error(result?.error || `AI settings could not be saved (${response.status}).`);
@@ -126,7 +128,7 @@ class ApiService {
   }
 
   async removeAiConfiguration() {
-    const response = await fetch(this.apiUrl('/api/ai/config'), { method: 'DELETE' });
+    const response = await fetch(this.apiUrl('/api/ai/config'), { method: 'DELETE', credentials: 'include' });
     const result = await response.json().catch(() => null);
     if (!response.ok) throw new Error(result?.error || 'AI settings could not be removed.');
   }
@@ -141,6 +143,7 @@ class ApiService {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages }),
       signal,
+      credentials: 'include',
     });
     if (!response.ok) {
       const errorBody = await response.json().catch(() => null);

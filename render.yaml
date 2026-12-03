@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: studyos-backend
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: studyos-data
+      mountPath: /var/data/studyos
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: STUDYOS_DATA_DIR
+        value: /var/data/studyos
+      - key: ALLOWED_ORIGIN
+        value: https://Pradyut-S1n5h.github.io
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
