@@ -16,6 +16,17 @@ const app = express();
 app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
+app.use((req: Request, res: Response, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Content-Type');
+  res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '1mb' }));
 
 const SUPPORTED_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'] as const;
@@ -502,7 +513,7 @@ Use the supplied context as the source for claims when it is relevant. Clearly l
 
 Format your response in Markdown with:
 1. One-sentence core summary.
-2. The explanation formatted with bold keywords.
+2. The explanation formatted with **bold keywords**.
 3. A memorable analogy or practical example.
 4. Two active-recall check questions for the student to self-test their understanding.`;
 

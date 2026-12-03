@@ -54,7 +54,13 @@ export interface ChatMessage {
   content: string;
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+
 class ApiService {
+  private apiUrl(endpoint: string) {
+    return `${API_BASE_URL}${endpoint}`;
+  }
+
   private async post<T>(endpoint: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 45000);
@@ -63,7 +69,7 @@ class ApiService {
     if (signal?.aborted) controller.abort();
 
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch(this.apiUrl(endpoint), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -94,7 +100,7 @@ class ApiService {
 
   async checkHealth() {
     try {
-      const res = await fetch('/api/health');
+      const res = await fetch(this.apiUrl('/api/health'));
       if (!res.ok) throw new Error('Backend health check failed.');
       return await res.json();
     } catch {
@@ -103,13 +109,13 @@ class ApiService {
   }
 
   async getAiConfiguration(): Promise<AiConfigurationStatus> {
-    const response = await fetch('/api/ai/config');
+    const response = await fetch(this.apiUrl('/api/ai/config'));
     if (!response.ok) throw new Error('AI settings could not be loaded from the server.');
     return response.json();
   }
 
   async saveAiConfiguration(configuration: { provider: 'google'; model: string; apiKey?: string }) {
-    const response = await fetch('/api/ai/config', {
+    const response = await fetch(this.apiUrl('/api/ai/config'), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(configuration),
@@ -120,7 +126,7 @@ class ApiService {
   }
 
   async removeAiConfiguration() {
-    const response = await fetch('/api/ai/config', { method: 'DELETE' });
+    const response = await fetch(this.apiUrl('/api/ai/config'), { method: 'DELETE' });
     const result = await response.json().catch(() => null);
     if (!response.ok) throw new Error(result?.error || 'AI settings could not be removed.');
   }
@@ -130,7 +136,7 @@ class ApiService {
   }
 
   async streamChat(messages: ChatMessage[], onText: (text: string) => void, signal: AbortSignal) {
-    const response = await fetch('/api/ai/chat', {
+    const response = await fetch(this.apiUrl('/api/ai/chat'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages }),
