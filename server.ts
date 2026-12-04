@@ -874,6 +874,61 @@ import('better-sqlite3').then(({ default: Database }) => {
   db.exec("CREATE TABLE IF NOT EXISTS quiz_attempts (id TEXT PRIMARY KEY, quizId TEXT NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, score INTEGER NOT NULL, totalQuestions INTEGER NOT NULL, percentage REAL NOT NULL, timeSpentSeconds INTEGER NOT NULL, completedAt TEXT NOT NULL, weakConceptsIdentified TEXT DEFAULT '[]', answers TEXT NOT NULL DEFAULT '[]')");
 
   console.log('[StudyOS] Database tables initialized.');
+\n  // Parent profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS parent_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Parent-child relationships table
+  db.exec("CREATE TABLE IF NOT EXISTS parent_child_relationships (id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES parent_profiles(id) ON DELETE CASCADE, childUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, relationshipType TEXT DEFAULT parent, createdAt TEXT NOT NULL, UNIQUE(parentId, childUserId))");
+
+  // School profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS school_profiles (id TEXT PRIMARY KEY, adminUserId TEXT REFERENCES users(id) ON DELETE SET NULL, schoolName TEXT NOT NULL, foundedYear INTEGER, location TEXT, website TEXT, motto TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // School-student relationships table
+  db.exec("CREATE TABLE IF NOT EXISTS school_student_relationships (id TEXT PRIMARY KEY, schoolId TEXT NOT NULL REFERENCES school_profiles(id) ON DELETE CASCADE, studentUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, gradeLevel TEXT, enrolledAt TEXT NOT NULL, UNIQUE(schoolId, studentUserId))");
+
+  // Teacher profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS teacher_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subjectSpecialization TEXT, hireDate TEXT, qualification TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Teacher-class assignments table
+  db.exec("CREATE TABLE IF NOT EXISTS teacher_class_assignments (id TEXT PRIMARY KEY, teacherId TEXT NOT NULL REFERENCES teacher_profiles(id) ON DELETE CASCADE, classId TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE, assignedAt TEXT NOT NULL, UNIQUE(teacherId, classId))");
+
+  // Classes table
+  db.exec("CREATE TABLE IF NOT EXISTS classes (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE SET NULL, name TEXT NOT NULL, section TEXT, gradeLevel TEXT, teacherId TEXT REFERENCES teacher_profiles(id) ON DELETE SET NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // School notifications table
+  db.exec("CREATE TABLE IF NOT EXISTS school_notifications (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE CASCADE, title TEXT NOT NULL, message TEXT NOT NULL, type TEXT DEFAULT general, createdAt TEXT NOT NULL, readByAdmin BOOLEAN DEFAULT FALSE)");
+
+  // Reports table
+  db.exec("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, reporterUserId TEXT REFERENCES users(id) ON DELETE SET NULL, targetUserId TEXT REFERENCES users(id) ON DELETE SET NULL, reportType TEXT NOT NULL, title TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, resolved BOOLEAN DEFAULT FALSE)");
+
+  // Parent profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS parent_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Parent-child relationships table
+  db.exec("CREATE TABLE IF NOT EXISTS parent_child_relationships (id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES parent_profiles(id) ON DELETE CASCADE, childUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, relationshipType TEXT DEFAULT 'parent', createdAt TEXT NOT NULL, UNIQUE(parentId, childUserId))");
+
+  // School profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS school_profiles (id TEXT PRIMARY KEY, adminUserId TEXT REFERENCES users(id) ON DELETE SET NULL, schoolName TEXT NOT NULL, foundedYear INTEGER, location TEXT, website TEXT, motto TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // School-student relationships table
+  db.exec("CREATE TABLE IF NOT EXISTS school_student_relationships (id TEXT PRIMARY KEY, schoolId TEXT NOT NULL REFERENCES school_profiles(id) ON DELETE CASCADE, studentUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, gradeLevel TEXT, enrolledAt TEXT NOT NULL, UNIQUE(schoolId, studentUserId))");
+
+  // Teacher profiles table
+  db.exec("CREATE TABLE IF NOT EXISTS teacher_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subjectSpecialization TEXT, hireDate TEXT, qualification TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // Teacher-class assignments table
+  db.exec("CREATE TABLE IF NOT EXISTS teacher_class_assignments (id TEXT PRIMARY KEY, teacherId TEXT NOT NULL REFERENCES teacher_profiles(id) ON DELETE CASCADE, classId TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE, assignedAt TEXT NOT NULL, UNIQUE(teacherId, classId))");
+
+  // Classes table
+  db.exec("CREATE TABLE IF NOT EXISTS classes (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE SET NULL, name TEXT NOT NULL, section TEXT, gradeLevel TEXT, teacherId TEXT REFERENCES teacher_profiles(id) ON DELETE SET NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+
+  // School notifications table
+  db.exec("CREATE TABLE IF NOT EXISTS school_notifications (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE CASCADE, title TEXT NOT NULL, message TEXT NOT NULL, type TEXT DEFAULT 'general', createdAt TEXT NOT NULL, readByAdmin BOOLEAN DEFAULT FALSE)");
+
+  // Reports table
+  db.exec("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, reporterUserId TEXT REFERENCES users(id) ON DELETE SET NULL, targetUserId TEXT REFERENCES users(id) ON DELETE SET NULL, reportType TEXT NOT NULL, title TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, resolved BOOLEAN DEFAULT FALSE)");
+
+  console.log('[StudyOS] Additional database tables initialized.');
 });
 
 
@@ -939,6 +994,12 @@ let aiConfiguration: AiConfiguration | null = null;
 let ai: GoogleGenAI | null = null;
 let aiRequestCounts = new Map<string, { count: number; resetAt: number }>();
 
+
+  // Role-based middleware
+  function authorizeRole(allowedRoles: string[]) {
+    return async (req: Request, res: Response, next: NextFunction) => {
+      const userRole = (req as any).user?.role;
+      if (!userRole || !allowedRoles.includes(userRole)) {
 async function getEncryptionKey() {
   await mkdir(configDirectory, { recursive: true, mode: 0o700 });
   await chmod(configDirectory, 0o700);

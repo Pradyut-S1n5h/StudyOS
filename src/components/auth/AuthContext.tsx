@@ -1,4 +1,37 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+
+interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  classGrade?: string;
+  goals?: string;
+  examDate?: string;
+  dailyStudyTime?: number;
+  areasOfNeed?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: 'student' | 'parent' | 'teacher' | 'school_admin';
+  isDemo: boolean;
+  createdAt: string;
+}
+
+interface AuthContextType {
+  user: AuthUser | null;
+  isLoading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string, role: 'student' | 'parent' | 'teacher' | 'school_admin', profile?: any) => Promise<void>;
+  logout: () => void;
+  selectPortal: (portal: 'student' | 'parent' | 'school') => void;
+  loginAsDemo: (demoType: 'biology' | 'chemistry' | 'cs') => Promise<void>;
+}
+import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { storage } from '../services/storage';
 
 // Auth types
@@ -36,6 +69,183 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const useAuth = (): AuthContextType => {
+// Demo accounts for initial access
+const DEMO_ACCOUNTS = {
+  biology: {
+    email: 'bio-student@studyos.edu',
+    password: 'demo123',
+    role: 'student' as const,
+    name: 'AP Biology Student',
+  },
+  chemistry: {
+    email: 'chem-student@studyos.edu',
+    password: 'demo123',
+    role: 'student' as const,
+    name: 'Chemistry Student',
+  },
+  cs: {
+    email: 'cs-student@studyos.edu',
+    password: 'demo123',
+    role: 'student' as const,
+    name: 'Computer Science Student',
+  },
+  parent: {
+    email: 'parent@studyos.edu',
+    password: 'parent123',
+// Check for existing session
+useEffect(() => {
+  const checkSession = () => {
+    const savedUser = localStorage.getItem('studyos_user');
+    if (savedUser) {
+      try {
+        const parsedUser: AuthUser = JSON.parse(savedUser);
+        if (parsedUser.id && parsedUser.email && parsedUser.role) {
+          setUser(parsedUser);
+          // Map user role to portal
+          const portal = SESSION_ROLE_PORTAL_MAP[parsedUser.role];
+          if (portal) {
+            setSelectedPortal(portal);
+          }
+        } else {
+          localStorage.removeItem('studyos_user');
+        }
+      } catch {
+        localStorage.removeItem('studyos_user');
+      }
+    }
+    setIsLoading(false);
+  };
+  checkSession();
+}, []);
+    role: 'parent' as const,
+    name: 'Parent Account',
+  },
+  school_admin: {
+    email: 'principal@studyos.edu',
+    password: 'school123',
+    role: 'school_admin' as const,
+    name: 'School Principal',
+  },
+  teacher: {
+const login = async (email: string, password: string) => {
+    setIsLoading(true);
+
+    // Check demo accounts first
+    for (const [role, account] of Object.entries(DEMO_ACCOUNTS)) {
+      if (account.email === email && account.password === password) {
+        const user: AuthUser = {
+          id: 'demo-' + Date.now(),
+          email: account.email,
+          name: account.name,
+          role: account.role,
+          isDemo: true,
+          createdAt: new Date().toISOString(),
+        };
+
+        localStorage.setItem('studyos_user', JSON.stringify(user));
+        setUser(user);
+        setSelectedPortal(SESSION_ROLE_PORTAL_MAP[account.role]);
+        setIsLoading(false);
+        return;
+      }
+    }
+
+    // Check school demo accounts
+    for (const [key, account] of Object.entries(SCHOOL_DEMO)) {
+      if (account.email === email && account.password === password) {
+        const isAdmin = key === 'admin';
+        const user: AuthUser = {
+          id: 'school-demo-' + Date.now(),
+          email: account.email,
+          name: isAdmin ? 'Principal' : 'Teacher',
+          role: key,
+          isDemo: true,
+          createdAt: new Date().toISOString(),
+        };
+const logout = () => {
+    localStorage.removeItem('studyos_user');
+    localStorage.removeItem('studyos_pending_invitation');
+    setUser(null);
+    setSelectedPortal('student');
+  };
+
+        localStorage.setItem('studyos_user', JSON.stringify(user));
+        setUser(user);
+        setSelectedPortal(SESSION_ROLE_PORTAL_MAP[key]);
+        setIsLoading(false);
+        return;
+      }
+    }
+
+const loginAsDemo = (demoType: 'biology' | 'chemistry' | 'cs') => {
+    setIsLoading(true);
+    setSelectedPortal('student');
+
+    const demoUsers: Record<'biology' | 'chemistry' | 'cs', { name: string; email: string; role: 'student' }> = {
+      biology: {
+        name: 'AP Biology Student',
+        email: 'bio-student@studyos.edu',
+        role: 'student',
+      },
+      chemistry: {
+        name: 'Chemistry Student',
+        email: 'chem-student@studyos.edu',
+        role: 'student',
+      },
+      cs: {
+        name: 'Computer Science Student',
+        email: 'cs-student@studyos.edu',
+        role: 'student',
+      },
+    };
+
+    const demo = demoUsers[demoType];
+    const newUserId = Date.now().toString();
+    const newUser: AuthUser = {
+      id: newUserId,
+      email: demo.email,
+      name: demo.name,
+      role: demo.role,
+      isDemo: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    localStorage.setItem('studyos_user', JSON.stringify(newUser));
+    setUser(newUser);
+    setIsLoading(false);
+  };
+    // In production, authenticate with backend
+    // const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    // if (data.user) {
+    //   const user: AuthUser = {
+    //     id: data.user.id,
+    //     email: data.user.email,
+    //     name: data.user.email,
+    //     role: data.user.role || 'student',
+    //     isDemo: false,
+    //     createdAt: new Date().toISOString(),
+    //   };
+    //   localStorage.setItem('studyos_user', JSON.stringify(user));
+    //   setUser(user);
+    //   setSelectedPortal(data.user.role === 'school_admin' ? 'school' : data.user.role);
+    // }
+
+    throw new Error('Invalid email or password. Use demo accounts: biology/chemistry/cs (student), parent, school_admin, or teacher');
+  };
+    email: 'teacher@studyos.edu',
+    password: 'teacher123',
+    role: 'teacher' as const,
+    name: 'Teacher',
+  },
+};
+
+// Session role mapping - determines which portal to show on login
+const SESSION_ROLE_PORTAL_MAP: Record<'student' | 'parent' | 'teacher' | 'school_admin', 'student' | 'parent' | 'school'> = {
+  student: 'student',
+  parent: 'parent',
+  teacher: 'teacher',
+  school_admin: 'school',
+};
   const context = useContext(AuthContext);
   if (!context) {
     throw new Error('useAuth must be used within an AuthProvider');
