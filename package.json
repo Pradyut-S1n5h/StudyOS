@@ -4,9 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/ensure-dependencies.mjs",
     "dev": "tsx server.ts",
+    "prestart": "node scripts/ensure-dependencies.mjs",
     "build": "vite build",
     "start": "tsx server.ts",
+    "backup:data": "node scripts/backup-data.mjs",
     "test": "tsx --test src/services/learning.test.ts server/database.test.ts server/platform-routes.test.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

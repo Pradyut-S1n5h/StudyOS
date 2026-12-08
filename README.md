@@ -77,6 +77,10 @@ $$\text{STUDY MATERIAL} \longrightarrow \text{UNDERSTANDING} \longrightarrow \te
 
 The Express service uses SQLite migrations at startup (`migrations/`) for student, parent, and school accounts; opaque server-side sessions; email verification and password recovery; parent/student consent and linking; school staff, classes and invitations; curriculum selections; progress records; plans; and audit events. Passwords are bcrypt-hashed, session cookies are HTTP-only, and mutating requests use CSRF tokens. Parent/student and school/class routes enforce authorization on the server.
 
+Local SQLite data lives in `STUDYOS_DATA_DIR` (default: `~/.studyos`; the supplied `.env.example` uses `./.studyos-data`). This directory is deliberately Git-ignored because it contains personal account data and an encryption key. Create an owner-only snapshot outside the repository with `npm run backup:data`; by default it is written to `~/.studyos-backups/`, including the database and any encrypted AI configuration/key files. Set `STUDYOS_BACKUP_DIR` to another private path outside the repository if needed. Store or copy that snapshot to a separately secured backup service for protection against workspace loss.
+
+`npm run dev` and `npm start` check installed packages against the lockfile before startup and run `npm ci` if packages are missing or out of sync. On clean installs, use `npm ci` directly.
+
 The parent portal requires an accepted student invitation and enabled sharing. The student can disable sharing, export their account data, or request account deletion. School registrations remain pending: the administrator and institutional emails must be verified, evidence must be submitted, and a platform reviewer must approve the request with review notes before school management features are enabled. Add reviewer email addresses using `PLATFORM_ADMIN_EMAILS`.
 
 The curriculum catalogue contains sourced board/curriculum metadata, not a complete international syllabus. Entries without verified subject/topic mappings are explicitly marked incomplete. Do not infer syllabus details from catalogue names. An administrator can add curriculum records using the protected `/api/admin/curriculum/*` endpoints.
@@ -112,16 +116,19 @@ cp .env.example .env
 ## 💻 Local Development
 
 ```bash
-# 1. Install dependencies
+# Install dependencies (also checked automatically by npm run dev / npm start)
 npm install
 
-# 2. Run full-stack development server
+# Run full-stack development server
 npm run dev
 
-# 3. Build for production
+# Make a private snapshot of the local database and AI settings
+npm run backup:data
+
+# Build for production
 npm run build
 
-# 4. Run production server
+# Run production server
 npm run start
 ```
 
