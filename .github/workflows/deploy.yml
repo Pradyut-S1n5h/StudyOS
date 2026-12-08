@@ -36,6 +36,7 @@ jobs:
       - name: Build Vite application
         env:
           VITE_API_URL: ${{ secrets.VITE_API_URL }}
+          VITE_BASE_PATH: /StudyOS/
         run: npm run build
 
       - name: Add SPA 404 page

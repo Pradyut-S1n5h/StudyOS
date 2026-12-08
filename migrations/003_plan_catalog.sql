@@ -1,0 +1,27 @@
+INSERT OR IGNORE INTO plan_catalog (
+  id, audience, name, priceMinor, currency, billingInterval, limitsJson, featuresJson, active, createdAt, updatedAt
+) VALUES
+  ('student-free', 'student', 'Student Free', 0, NULL, 'none',
+    '{"curriculumSelections":1,"aiGenerationsPerMonth":0}',
+    '{"offlineStudy":true,"curriculumMetadata":true,"premiumCurricula":false,"aiTools":false}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('student-premium', 'student', 'Student Premium', NULL, NULL, 'monthly',
+    '{"curriculumSelections":5,"aiGenerationsPerMonth":300}',
+    '{"offlineStudy":true,"curriculumMetadata":true,"premiumCurricula":true,"aiTools":true}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('parent-free', 'parent', 'Parent Free', 0, NULL, 'none',
+    '{"children":1}',
+    '{"progressMonitoring":true,"reports":false,"notifications":true}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('parent-premium', 'parent', 'Parent Premium', NULL, NULL, 'monthly',
+    '{"children":5}',
+    '{"progressMonitoring":true,"reports":true,"notifications":true}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('school-pilot', 'school', 'School Pilot', 0, NULL, 'none',
+    '{"classes":2,"students":50,"teachers":5}',
+    '{"institutionalAnalytics":true,"centralCurriculum":true,"administration":true}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  ('school-enterprise', 'school', 'School Enterprise', NULL, NULL, 'monthly',
+    '{"classes":0,"students":0,"teachers":0}',
+    '{"institutionalAnalytics":true,"centralCurriculum":true,"administration":true}', 1,
+    '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');

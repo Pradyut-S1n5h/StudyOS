@@ -69,34 +69,43 @@ $$\text{STUDY MATERIAL} \longrightarrow \text{UNDERSTANDING} \longrightarrow \te
 | **Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, Canvas Confetti |
 | **Backend** | Node.js, Express, tsx |
 | **AI Integration** | Google GenAI SDK (`@google/genai`), Gemini 3.8 Flash by default |
-| **Persistence** | Structured local client-side database with JSON export/import and fallback resilience |
+| **Persistence** | SQLite for accounts, sessions, curriculum metadata, consent, school administration, subscriptions, and progress; existing study library remains browser-local |
 
 ---
 
-## Offline Behavior
+## Account portals and platform backend
 
-New installations start with an empty library and no study history. The data manager offers an explicit sample curriculum for demonstrations; sample quiz attempts and study sessions are not mixed into a fresh student's analytics.
+The Express service uses SQLite migrations at startup (`migrations/`) for student, parent, and school accounts; opaque server-side sessions; email verification and password recovery; parent/student consent and linking; school staff, classes and invitations; curriculum selections; progress records; plans; and audit events. Passwords are bcrypt-hashed, session cookies are HTTP-only, and mutating requests use CSRF tokens. Parent/student and school/class routes enforce authorization on the server.
 
-AI inference requires a valid Google AI API key. Configure it through **Settings → AI Configuration**; no source edits or direct backend file edits are needed. The key is encrypted on the server with AES-256-GCM and is not returned to the browser. A machine-level `GEMINI_API_KEY` can also be used as a bootstrap value, but the in-app settings flow is the recommended path. The configuration and encryption key are stored with owner-only permissions in `~/.studyos` by default (or `STUDYOS_DATA_DIR` if set). Back up that private directory to preserve the saved key; losing the encryption key makes the saved configuration unreadable.
+The parent portal requires an accepted student invitation and enabled sharing. The student can disable sharing, export their account data, or request account deletion. School registrations remain pending: the administrator and institutional emails must be verified, evidence must be submitted, and a platform reviewer must approve the request with review notes before school management features are enabled. Add reviewer email addresses using `PLATFORM_ADMIN_EMAILS`.
 
-StudyOS has no user sign-in or account database. AI configuration is therefore shared by all users of one server instance. Do not expose a hosted instance to untrusted users without putting it behind trusted access controls. Provider usage, quota, and billing are controlled by Google and are not available through this app. If no key is configured, local library, planner, revision, persistence, and deterministic scheduling still work, while AI requests show setup guidance rather than fake responses.
+The curriculum catalogue contains sourced board/curriculum metadata, not a complete international syllabus. Entries without verified subject/topic mappings are explicitly marked incomplete. Do not infer syllabus details from catalogue names. An administrator can add curriculum records using the protected `/api/admin/curriculum/*` endpoints.
 
-The AI assistant streams responses from Gemini and stores conversation history in the current browser's local storage. Notes, explanations, grounded Q&A, quiz generation, and short-answer grading use the same server-side provider configuration and generation engine.
+**Current persistence boundary:** identity, consent, school data, curriculum selections, and server-recorded AI learning activities are in SQLite. The existing personal library, planner, quiz attempts, and study timer data are still stored in that user's browser and are not yet synchronized to the backend. School/parent dashboards therefore show only records that have actually been recorded by backend endpoints.
+
+Subscriptions are centralized in `plan_catalog`. The free plans are assigned at registration; premium plan prices are intentionally unset. The subscription endpoint only creates a pending record and does not provide checkout. No premium access is granted until a real payment integration and verified provider webhook are configured. School pilot access becomes active only after school approval.
+
+These features do not establish legal compliance. Have counsel review child-consent, retention, access/deletion, cross-border transfer, GDPR, India's DPDP requirements, and applicable school/child privacy rules before production use.
+
+### Email, secrets, and deployment
+
+SMTP is required for registration verification, password reset, guardian consent, and invitations. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `MAIL_FROM` with a real email provider. Set `APP_BASE_URL` to the public frontend URL so links return to the application. Do not put credentials in frontend variables.
+
+The backend runs on Express and SQLite (not Cloudflare Workers/D1). Deploy it to Render or another persistent Node.js host with a persistent disk mounted at `STUDYOS_DATA_DIR`; versioned migrations run automatically on startup. For Render, configure the variables in `render.yaml` and the service dashboard. For GitHub Pages, set the Actions secret `VITE_API_URL` to the backend origin and set `ALLOWED_ORIGIN` on the backend to the exact Pages origin. Set `PLATFORM_ADMIN_EMAILS` to a comma-separated allowlist of verified reviewer/admin accounts. Configure `COOKIE_DOMAIN` only when the frontend and backend share a registrable domain; cross-site cookie restrictions in browsers can prevent session cookies when using unrelated domains such as GitHub Pages and a separate backend host. A same-site custom domain/reverse proxy is recommended.
+
+SQLite is single-host storage and is appropriate for the current deployment shape, not a horizontally scaled multi-instance service. Keep the mounted data directory private and backed up. `PAYMENT_WEBHOOK_SECRET` is only a webhook-verification foundation; it is not a payment checkout integration.
+
+AI inference requires a valid Google AI API key. Configure it through **Settings → AI Configuration** or the optional server-side `GEMINI_API_KEY`; the key is encrypted on the server with AES-256-GCM and is not returned to the browser. The AI receives the student's stored curriculum selection and sourced learning-objective mappings. When the catalogue is incomplete, it is instructed not to claim curriculum alignment. Provider usage, quota, and billing are controlled by Google.
 
 ## ⚙️ Environment Variables
 
-Environment variables are optional for ordinary use. AI credentials are configured in the website, not in `.env`.
+Copy `.env.example` to `.env` for local server configuration. The example contains placeholders only.
 
 ```bash
-# Optional, defaults to 3000
-PORT=3000
-
-# Optional bootstrap key; prefer Settings -> AI Configuration for daily use
-# GEMINI_API_KEY=your_google_ai_key_here
-
-# Optional private config directory (defaults to ~/.studyos)
-# STUDYOS_DATA_DIR=/path/to/private/studyos-data
+cp .env.example .env
 ```
+
+`VITE_API_URL` is a frontend build-time value. SMTP, `APP_BASE_URL`, `ALLOWED_ORIGIN`, `PLATFORM_ADMIN_EMAILS`, and `STUDYOS_DATA_DIR` are backend settings. Never expose SMTP, payment, or AI provider secrets through `VITE_*` variables.
 
 ---
 
@@ -120,4 +129,4 @@ npm run start
 
 ## Validation
 
-Run `npm test` for deterministic storage, mastery, and planner checks, `npm run lint` for TypeScript validation, and `npm run build` for a production bundle. AI-backed workflows require a valid Google AI API key or a configured key through the in-app AI settings; the application does not substitute generated learning content when that service is unavailable.
+Run `npm test` for deterministic storage, mastery, and planner checks, `npm run lint` for TypeScript validation, and `npm run build` for a production bundle. SMTP delivery and provider checkout require external credentials and must be tested in their configured environments. AI-backed workflows require a valid Google AI API key; the application does not substitute generated learning content when that service is unavailable.

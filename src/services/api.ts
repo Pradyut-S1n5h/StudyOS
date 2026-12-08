@@ -56,6 +56,43 @@ export interface ChatMessage {
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
 
+function readCsrfCookie() {
+  const entry = document.cookie.split(';').map((cookie) => cookie.trim())
+    .find((cookie) => cookie.startsWith('studyos_csrf='));
+  return entry ? decodeURIComponent(entry.slice('studyos_csrf='.length)) : undefined;
+}
+
+export async function platformRequest<T>(
+  endpoint: string,
+  method = 'GET',
+  body?: unknown,
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    let token = readCsrfCookie();
+    if (!token) {
+      const csrfResponse = await fetch(`${API_BASE_URL}/api/auth/csrf`, { credentials: 'include' });
+      if (!csrfResponse.ok) throw new Error('Request verification could not be initialized.');
+      const result = await csrfResponse.json() as { csrfToken?: string };
+      token = result.csrfToken;
+    }
+    if (!token) throw new Error('Request verification could not be initialized.');
+    headers['X-CSRF-Token'] = token;
+  }
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    method,
+    headers,
+    credentials: 'include',
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(result?.error || `Request failed (${response.status}).`);
+  }
+  return result as T;
+}
+
 class ApiService {
   private apiUrl(endpoint: string) {
     return `${API_BASE_URL}${endpoint}`;

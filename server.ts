@@ -9,6 +9,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 import bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
+import { initializeDatabase } from './server/database';
+import { registerPlatformRoutes } from './server/platform-routes';
 
 dotenv.config();
 
@@ -17,14 +19,22 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 app.disable('x-powered-by');
-const PORT = process.env.PORT || 3000;
+app.set('trust proxy', 1);
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use((req: Request, res: Response, next) => {
-  const allowedOrigin = process.env.ALLOWED_ORIGIN || 'https://Pradyut-S1n5h.github.io';
-  res.header('Access-Control-Allow-Origin', allowedOrigin);
+  const allowedOrigins = (process.env.ALLOWED_ORIGIN || 'https://pradyut-s1n5h.github.io,http://localhost:3000,http://localhost:5173')
+    .split(',').map((origin) => origin.trim()).filter(Boolean);
+  const origin = req.get('Origin');
+  const requestOrigin = `${req.protocol}://${req.get('host')}`;
+  if (origin && !allowedOrigins.includes(origin) && origin !== requestOrigin) {
+    res.status(403).json({ error: 'This origin is not allowed to access StudyOS.' });
+    return;
+  }
+  if (origin) res.header('Access-Control-Allow-Origin', origin);
   res.header('Access-Control-Allow-Credentials', 'true');
   res.header('Vary', 'Origin');
-  res.header('Access-Control-Allow-Headers', 'Content-Type');
+  res.header('Access-Control-Allow-Headers', 'Content-Type,X-CSRF-Token,X-StudyOS-Signature');
   res.header('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
   if (req.method === 'OPTIONS') {
     res.sendStatus(204);
@@ -33,6 +43,7 @@ app.use((req: Request, res: Response, next) => {
   next();
 });
 
+app.use('/api/billing/webhooks', express.raw({ type: 'application/json', limit: '64kb' }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
@@ -41,6 +52,7 @@ type AiConfiguration = { provider: 'google'; model: typeof SUPPORTED_MODELS[numb
 const configDirectory = process.env.STUDYOS_DATA_DIR || path.join(os.homedir(), '.studyos');
 const configPath = path.join(configDirectory, 'ai-config.enc');
 const encryptionKeyPath = path.join(configDirectory, 'ai-config.key');
+const database = initializeDatabase(configDirectory);
 let aiConfiguration: AiConfiguration | null = null;
 let ai: GoogleGenAI | null = null;
 const DEFAULT_MODEL: AiConfiguration['model'] = 'gemini-3.8-flash';
@@ -50,6 +62,57 @@ const AI_RETRY_LIMIT = 2;
 const AI_RATE_WINDOW_MS = 60000;
 const AI_RATE_LIMIT = 20;
 const aiRequestCounts = new Map<string, { count: number; resetAt: number }>();
+
+function getCurriculumContext(req: Request) {
+  const userId = req.headers['x-studyos-user-id'];
+  if (typeof userId !== 'string') return 'No student curriculum context is available. Do not claim curriculum alignment.';
+  const selection = database.prepare(`
+    SELECT s.grade, s.subjectIds, v.version, v.academicYear, v.completeness, v.sourceUrl,
+      c.name AS curriculumName, b.name AS boardName, b.countryCode, b.sourceUrl AS boardSourceUrl
+    FROM student_curriculum_selections s
+    JOIN curriculum_versions v ON v.id = s.versionId
+    JOIN curricula c ON c.id = v.curriculumId
+    JOIN curriculum_boards b ON b.id = c.boardId
+    WHERE s.studentUserId = ?
+  `).get(userId) as {
+    grade: string; subjectIds: string; version: string; academicYear: string; completeness: string;
+    sourceUrl: string | null; curriculumName: string; boardName: string; countryCode: string;
+    boardSourceUrl: string | null;
+  } | undefined;
+  if (!selection) return 'The student has not selected a curriculum. Do not claim curriculum alignment; ask for the relevant syllabus when needed.';
+
+  const selectedIds = JSON.parse(selection.subjectIds) as unknown;
+  if (!Array.isArray(selectedIds) || selectedIds.length > 30 || selectedIds.some((id) => typeof id !== 'string')) {
+    throw new Error('Stored curriculum selection is invalid.');
+  }
+  const subjects = selectedIds.length
+    ? database.prepare(`
+      SELECT id, name, completeness, sourceUrl FROM curriculum_subjects
+      WHERE versionId = ? AND id IN (${selectedIds.map(() => '?').join(',')})
+    `).all(selection.version, ...selectedIds) as { id: string; name: string; completeness: string; sourceUrl: string | null }[]
+    : [];
+  const topics = subjects.length
+    ? database.prepare(`
+      SELECT ct.title, ct.learningObjective, ct.sourceUrl
+      FROM curriculum_topics ct
+      JOIN curriculum_subjects cs ON cs.id = ct.subjectId
+      WHERE cs.id IN (${subjects.map(() => '?').join(',')})
+      ORDER BY cs.name, ct.title LIMIT 40
+    `).all(...subjects.map((subject) => subject.id)) as { title: string; learningObjective: string; sourceUrl: string }[]
+    : [];
+  return `CURRICULUM CONTEXT FROM THE STUDENT'S SAVED SELECTION:
+Country: ${selection.countryCode}
+Board: ${selection.boardName}
+Curriculum: ${selection.curriculumName}
+Academic year: ${selection.academicYear}
+Curriculum version: ${selection.version}
+Grade/level: ${selection.grade}
+Mapping completeness: ${selection.completeness}
+Official sources: ${JSON.stringify([selection.sourceUrl, selection.boardSourceUrl].filter(Boolean))}
+Selected subjects: ${JSON.stringify(subjects.map(({ name, completeness, sourceUrl }) => ({ name, completeness, sourceUrl })))}
+Mapped learning objectives: ${JSON.stringify(topics)}
+Use only the mapped objectives as confirmed curriculum alignment. If the mapping is metadata_only, incomplete, or does not include the requested topic, explicitly say the syllabus mapping is incomplete and do not invent curriculum requirements.`;
+}
 
 async function getEncryptionKey(): Promise<Buffer> {
   await mkdir(configDirectory, { recursive: true, mode: 0o700 });
@@ -237,6 +300,8 @@ app.get('/api/health', (req: Request, res: Response) => {
   });
 });
 
+registerPlatformRoutes(app, database, generateAiContent);
+
 app.use('/api/ai', (req: Request, res: Response, next) => {
   const now = Date.now();
   for (const [key, bucket] of aiRequestCounts) {
@@ -368,7 +433,7 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
   }
   if (!requireAi(res) || !ai || !aiConfiguration) return;
 
-  const prompt = `You are StudyOS, a clear and encouraging academic study assistant. Answer the student's latest message accurately, explain uncertainty, and use earlier conversation as context.\n\nCONVERSATION:\n${messages.map((message: { role: string; content: string }) => `${message.role === 'assistant' ? 'StudyOS' : 'Student'}: ${message.content}`).join('\n\n')}\n\nStudyOS:`;
+  const prompt = `${getCurriculumContext(req)}\n\nYou are StudyOS, a clear and encouraging academic study assistant. Answer the student's latest message accurately, explain uncertainty, and use earlier conversation as context.\n\nCONVERSATION:\n${messages.map((message: { role: string; content: string }) => `${message.role === 'assistant' ? 'StudyOS' : 'Student'}: ${message.content}`).join('\n\n')}\n\nStudyOS:`;
   const signal = bindRequestCancellation(req, res);
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -440,7 +505,9 @@ app.post('/api/ai/notes', async (req: Request, res: Response) => {
 
     const instruction = styleInstructions[style] || styleInstructions.detailed_explanation;
 
-    const prompt = `You are StudyOS, an expert academic tutor. Generate accurate notes based only on the supplied study material.
+    const prompt = `${getCurriculumContext(req)}
+
+You are StudyOS, an expert academic tutor. Generate accurate notes based only on the supplied study material.
 
 TOPIC: ${topicTitle}
 STYLE: ${instruction}
@@ -506,7 +573,9 @@ app.post('/api/ai/explain', async (req: Request, res: Response) => {
       step_by_step: 'Explain this strictly as a sequential, chronological or algorithmic step-by-step breakdown (Step 1, Step 2, Step 3), highlighting inputs, transformations, and outputs at each phase.',
     };
 
-    const prompt = `You are StudyOS Study Assistant.
+    const prompt = `${getCurriculumContext(req)}
+
+You are StudyOS Study Assistant.
 Explain the following concept to a student:
 CONCEPT: ${concept}
 DEPTH LEVEL: ${depth} (${depthPrompts[depth] || depthPrompts.standard})
@@ -562,7 +631,9 @@ app.post('/api/ai/ask', async (req: Request, res: Response) => {
     }
     if (!requireAi(res) || !ai) return;
 
-    const prompt = `You are StudyOS grounded study assistant. Use only the supplied retrieved passages for source-supported claims. Do not use knowledge outside those passages in the source answer.
+    const prompt = `${getCurriculumContext(req)}
+
+You are StudyOS grounded study assistant. Use only the supplied retrieved passages for source-supported claims. Do not use knowledge outside those passages in the source answer.
 
 RETRIEVED PASSAGES (IDs and character offsets refer to the original material):
 ${JSON.stringify(passages)}
@@ -644,7 +715,9 @@ app.post('/api/ai/quiz', async (req: Request, res: Response) => {
     }
     if (!requireAi(res) || !ai) return;
 
-    const prompt = `Generate a rigorous, high-quality diagnostic quiz based on the following study material.
+    const prompt = `${getCurriculumContext(req)}
+
+Generate a rigorous, high-quality diagnostic quiz based on the following study material.
 
 TOPIC: ${topicTitle}
 FOCUS CONCEPT: ${targetConcept || 'Balanced coverage across the supplied material'}
@@ -752,7 +825,9 @@ app.post('/api/ai/evaluate-answer', async (req: Request, res: Response) => {
     }
     if (!requireAi(res) || !ai) return;
 
-    const prompt = `You are StudyOS automated academic grader. Evaluate the student's short answer against the expected answer and question.
+    const prompt = `${getCurriculumContext(req)}
+
+You are StudyOS automated academic grader. Evaluate the student's short answer against the expected answer and question.
 
 QUESTION: ${question}
 CONCEPT: ${concept || 'General'}
@@ -833,7 +908,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`[StudyOS] Server listening on port ${PORT}`);
     console.log(`[StudyOS] Gemini API initialized: ${!!ai}`);
   });
@@ -842,270 +917,3 @@ async function startServer() {
 startServer().catch((err) => {
   console.error('[StudyOS] Failed to start server:', err);
 });
-
-
-// ===== DATABASE SETUP =====
-const dbPath = path.join(configDirectory, 'studyos.db');
-
-import('better-sqlite3').then(({ default: Database }) => {
-  const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-
-  // Users table
-  db.exec("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, passwordHash TEXT NOT NULL, name TEXT NOT NULL, isDemo BOOLEAN DEFAULT FALSE, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // User profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS user_profiles (userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, classGrade TEXT, goals TEXT, examDate TEXT, dailyStudyTime INTEGER DEFAULT 60, areasOfNeed TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Subjects table
-  db.exec("CREATE TABLE IF NOT EXISTS subjects (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, code TEXT, color TEXT NOT NULL, icon TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Chapters table
-  db.exec("CREATE TABLE IF NOT EXISTS chapters (id TEXT PRIMARY KEY, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, title TEXT NOT NULL, description TEXT, orderNum INTEGER DEFAULT 0, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Materials table
-  db.exec("CREATE TABLE IF NOT EXISTS materials (id TEXT PRIMARY KEY, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, title TEXT NOT NULL, sourceType TEXT NOT NULL DEFAULT 'pasted', content TEXT, fileName TEXT, characterCount INTEGER DEFAULT 0, wordCount INTEGER DEFAULT 0, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Quizzes table
-  db.exec("CREATE TABLE IF NOT EXISTS quizzes (id TEXT PRIMARY KEY, materialId TEXT REFERENCES materials(id) ON DELETE SET NULL, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, title TEXT NOT NULL, difficulty TEXT NOT NULL DEFAULT 'medium', createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Quiz attempts table
-  db.exec("CREATE TABLE IF NOT EXISTS quiz_attempts (id TEXT PRIMARY KEY, quizId TEXT NOT NULL REFERENCES quizzes(id) ON DELETE CASCADE, subjectId TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE, chapterId TEXT REFERENCES chapters(id) ON DELETE SET NULL, score INTEGER NOT NULL, totalQuestions INTEGER NOT NULL, percentage REAL NOT NULL, timeSpentSeconds INTEGER NOT NULL, completedAt TEXT NOT NULL, weakConceptsIdentified TEXT DEFAULT '[]', answers TEXT NOT NULL DEFAULT '[]')");
-
-  console.log('[StudyOS] Database tables initialized.');
-\n  // Parent profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS parent_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Parent-child relationships table
-  db.exec("CREATE TABLE IF NOT EXISTS parent_child_relationships (id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES parent_profiles(id) ON DELETE CASCADE, childUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, relationshipType TEXT DEFAULT parent, createdAt TEXT NOT NULL, UNIQUE(parentId, childUserId))");
-
-  // School profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS school_profiles (id TEXT PRIMARY KEY, adminUserId TEXT REFERENCES users(id) ON DELETE SET NULL, schoolName TEXT NOT NULL, foundedYear INTEGER, location TEXT, website TEXT, motto TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // School-student relationships table
-  db.exec("CREATE TABLE IF NOT EXISTS school_student_relationships (id TEXT PRIMARY KEY, schoolId TEXT NOT NULL REFERENCES school_profiles(id) ON DELETE CASCADE, studentUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, gradeLevel TEXT, enrolledAt TEXT NOT NULL, UNIQUE(schoolId, studentUserId))");
-
-  // Teacher profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS teacher_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subjectSpecialization TEXT, hireDate TEXT, qualification TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Teacher-class assignments table
-  db.exec("CREATE TABLE IF NOT EXISTS teacher_class_assignments (id TEXT PRIMARY KEY, teacherId TEXT NOT NULL REFERENCES teacher_profiles(id) ON DELETE CASCADE, classId TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE, assignedAt TEXT NOT NULL, UNIQUE(teacherId, classId))");
-
-  // Classes table
-  db.exec("CREATE TABLE IF NOT EXISTS classes (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE SET NULL, name TEXT NOT NULL, section TEXT, gradeLevel TEXT, teacherId TEXT REFERENCES teacher_profiles(id) ON DELETE SET NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // School notifications table
-  db.exec("CREATE TABLE IF NOT EXISTS school_notifications (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE CASCADE, title TEXT NOT NULL, message TEXT NOT NULL, type TEXT DEFAULT general, createdAt TEXT NOT NULL, readByAdmin BOOLEAN DEFAULT FALSE)");
-
-  // Reports table
-  db.exec("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, reporterUserId TEXT REFERENCES users(id) ON DELETE SET NULL, targetUserId TEXT REFERENCES users(id) ON DELETE SET NULL, reportType TEXT NOT NULL, title TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, resolved BOOLEAN DEFAULT FALSE)");
-
-  // Parent profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS parent_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, phone TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Parent-child relationships table
-  db.exec("CREATE TABLE IF NOT EXISTS parent_child_relationships (id TEXT PRIMARY KEY, parentId TEXT NOT NULL REFERENCES parent_profiles(id) ON DELETE CASCADE, childUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, relationshipType TEXT DEFAULT 'parent', createdAt TEXT NOT NULL, UNIQUE(parentId, childUserId))");
-
-  // School profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS school_profiles (id TEXT PRIMARY KEY, adminUserId TEXT REFERENCES users(id) ON DELETE SET NULL, schoolName TEXT NOT NULL, foundedYear INTEGER, location TEXT, website TEXT, motto TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // School-student relationships table
-  db.exec("CREATE TABLE IF NOT EXISTS school_student_relationships (id TEXT PRIMARY KEY, schoolId TEXT NOT NULL REFERENCES school_profiles(id) ON DELETE CASCADE, studentUserId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, gradeLevel TEXT, enrolledAt TEXT NOT NULL, UNIQUE(schoolId, studentUserId))");
-
-  // Teacher profiles table
-  db.exec("CREATE TABLE IF NOT EXISTS teacher_profiles (id TEXT PRIMARY KEY, userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, subjectSpecialization TEXT, hireDate TEXT, qualification TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // Teacher-class assignments table
-  db.exec("CREATE TABLE IF NOT EXISTS teacher_class_assignments (id TEXT PRIMARY KEY, teacherId TEXT NOT NULL REFERENCES teacher_profiles(id) ON DELETE CASCADE, classId TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE, assignedAt TEXT NOT NULL, UNIQUE(teacherId, classId))");
-
-  // Classes table
-  db.exec("CREATE TABLE IF NOT EXISTS classes (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE SET NULL, name TEXT NOT NULL, section TEXT, gradeLevel TEXT, teacherId TEXT REFERENCES teacher_profiles(id) ON DELETE SET NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)");
-
-  // School notifications table
-  db.exec("CREATE TABLE IF NOT EXISTS school_notifications (id TEXT PRIMARY KEY, schoolId TEXT REFERENCES school_profiles(id) ON DELETE CASCADE, title TEXT NOT NULL, message TEXT NOT NULL, type TEXT DEFAULT 'general', createdAt TEXT NOT NULL, readByAdmin BOOLEAN DEFAULT FALSE)");
-
-  // Reports table
-  db.exec("CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, reporterUserId TEXT REFERENCES users(id) ON DELETE SET NULL, targetUserId TEXT REFERENCES users(id) ON DELETE SET NULL, reportType TEXT NOT NULL, title TEXT NOT NULL, description TEXT, createdAt TEXT NOT NULL, resolved BOOLEAN DEFAULT FALSE)");
-
-  console.log('[StudyOS] Additional database tables initialized.');
-});
-
-
-// ===== PASSWORD HELPERS =====
-const SALT_ROUNDS = 12;
-
-async function hashPassword(password) {
-  return await bcrypt.hash(password, SALT_ROUNDS);
-}
-
-async function comparePasswords(password, hash) {
-  return await bcrypt.compare(password, hash);
-}
-
-// ===== JWT HELPERS =====
-const jwtSecret = process.env.JWT_SECRET || randomBytes(32).toString('hex');
-
-function signJwt(payload) {
-  return jwt.sign(payload, jwtSecret, { expiresIn: "24h" });
-}
-
-function verifyJwt(token) {
-  try {
-    return jwt.verify(token, jwtSecret);
-  } catch {
-    return null;
-  }
-}
-
-// ===== AUTHENTICATION MIDDLEWARE =====
-
-function authenticateToken(req, res, next) {
-  const cookie = req.cookies["studyos_session"];
-  if (!cookie) {
-    return res.status(401).json({ error: "Unauthorized - no session cookie" });
-  }
-  const payload = verifyJwt(cookie);
-  if (!payload) {
-    return res.status(401).json({ error: "Unauthorized - invalid session cookie" });
-  }
-  (req as any).user = { id: payload.userId, email: payload.email, isDemo: payload.isDemo };
-  next();
-}
-
-function requireAuth(req, res, next) {
-  if (!(req as any).user) {
-    return res.status(401).json({ error: "Authentication required" });
-  }
-  next();
-}
-
-
-// ===== AI CONFIGURATION =====
-const SUPPORTED_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"] as const;
-type AiConfiguration = { provider: "google"; model: typeof SUPPORTED_MODELS[number]; apiKey: string };
-const DEFAULT_MODEL: AiConfiguration["model"] = "gemini-3.8-flash";
-const MAX_AI_INPUT_CHARS = 15000;
-const AI_TIMEOUT_MS = 40000;
-const AI_RETRY_LIMIT = 2;
-const AI_RATE_WINDOW_MS = 60000;
-const AI_RATE_LIMIT = 20;
-let aiConfiguration: AiConfiguration | null = null;
-let ai: GoogleGenAI | null = null;
-let aiRequestCounts = new Map<string, { count: number; resetAt: number }>();
-
-
-  // Role-based middleware
-  function authorizeRole(allowedRoles: string[]) {
-    return async (req: Request, res: Response, next: NextFunction) => {
-      const userRole = (req as any).user?.role;
-      if (!userRole || !allowedRoles.includes(userRole)) {
-async function getEncryptionKey() {
-  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
-  await chmod(configDirectory, 0o700);
-  try {
-    const key = await readFile(path.join(configDirectory, "ai-config.key"));
-    await chmod(path.join(configDirectory, "ai-config.key"), 0o600);
-    return key;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const key = randomBytes(32);
-    try {
-      await writeFile(path.join(configDirectory, "ai-config.key"), key, { flag: "wx", mode: 0o600 });
-      return key;
-    } catch (writeError) {
-      if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError;
-      return readFile(path.join(configDirectory, "ai-config.key"));
-    }
-  }
-}
-
-async function persistAiConfiguration(configuration) {
-  await mkdir(configDirectory, { recursive: true, mode: 0o700 });
-  await chmod(configDirectory, 0o700);
-  if (!configuration) {
-    try {
-      await unlink(path.join(configDirectory, "ai-config.enc")).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-    } catch (e) {
-      // ignore
-    }
-    return;
-  }
-  const key = await getEncryptionKey();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(JSON.stringify(configuration), "utf8"), cipher.final()]);
-  const temporaryPath = `${path.join(configDirectory, "ai-config.enc")}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(temporaryPath, JSON.stringify({ iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), data: encrypted.toString("hex") }), { mode: 0o600 });
-  await rename(temporaryPath, path.join(configDirectory, "ai-config.enc"));
-}
-
-async function loadAiConfiguration() {
-  try {
-    const [key, encryptedFile] = await Promise.all([getEncryptionKey(), readFile(path.join(configDirectory, "ai-config.enc"), "utf8")]);
-    const encrypted = JSON.parse(encryptedFile) as { iv: string; tag: string; data: string };
-    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(encrypted.iv, "hex"));
-    decipher.setAuthTag(Buffer.from(encrypted.tag, "hex"));
-    const plaintext = Buffer.concat([decipher.update(Buffer.from(encrypted.data, "hex")), decipher.final()]).toString("utf8");
-    const parsed = JSON.parse(plaintext) as AiConfiguration;
-    if (parsed.provider !== "google" || !SUPPORTED_MODELS.includes(parsed.model) || typeof parsed.apiKey !== "string" || !parsed.apiKey) {
-      throw new Error("Stored AI configuration is invalid");
-    }
-    aiConfiguration = parsed;
-    ai = new GoogleGenAI({ apiKey: parsed.apiKey });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      console.error("[StudyOS] AI configuration could not be loaded. Reconfigure AI in Settings.");
-    }
-  }
-  if (!aiConfiguration && process.env.GEMINI_API_KEY?.trim()) {
-    aiConfiguration = { provider: "google", model: DEFAULT_MODEL, apiKey: process.env.GEMINI_API_KEY.trim() };
-    ai = new GoogleGenAI({ apiKey: aiConfiguration.apiKey });
-  }
-}
-
-function getAiErrorStatus(error) {
-  if (!error || typeof error !== "object") return 0;
-  const status = "status" in error ? Number(error.status) : "statusCode" in error ? Number(error.statusCode) : 0;
-  return Number.isFinite(status) ? status : 0;
-}
-
-function isRetryable(error) {
-  if (!error || typeof error !== "object") return false;
-  const status = getAiErrorStatus(error);
-  const code = "code" in error ? String(error.code) : "";
-  return status === 408 || status === 429 || status >= 500 || ["ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"].includes(code);
-}
-
-async function generateAiContent(contents, generationConfig, requestSignal) {
-  if (!ai || !aiConfiguration) throw new Error("AI is not configured");
-  for (let attempt = 0; ; attempt += 1) {
-    if (requestSignal?.aborted) throw new Error("AI request was cancelled");
-    const controller = new AbortController();
-    const abortRequest = () => controller.abort();
-    requestSignal?.addEventListener("abort", abortRequest, { once: true });
-    let timedOut = false;
-    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, AI_TIMEOUT_MS);
-    try {
-      return await ai.models.generateContent({
-        model: aiConfiguration.model,
-        contents,
-        config: { ...generationConfig, abortSignal: controller.signal },
-      });
-    } catch (error) {
-      if (requestSignal?.aborted) throw error;
-      if (attempt >= AI_RETRY_LIMIT || (!timedOut && !isRetryable(error))) {
-        if (timedOut) throw Object.assign(new Error("AI request timed out"), { code: "ETIMEDOUT" });
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
-    } finally {
-      clearTimeout(timeout);
-      requestSignal?.removeEventListener("abort", abortRequest);
-    }
-  }
-}
-/* Health check */
-app.get('/api/health', (req, res) => { res.json({ status: 'ok', aiConfigured: !!aiConfiguration, provider: aiConfiguration?.provider || null, model: aiConfiguration?.model || null, time: new Date().toISOString() }); });

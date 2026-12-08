@@ -142,6 +142,7 @@ async function handleAiDiagnostics() {
       passed: false,
     });
   }
+}
 
 export default async function handler(request, env) {
   // Handle CORS preflight
@@ -248,5 +249,4 @@ export default async function handler(request, env) {
 
   // Default 404
   return jsonResponse({ error: 'Not found' }, { status: 404 });
-}
 }

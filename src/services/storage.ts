@@ -36,7 +36,7 @@ function prefixedKey(key: string, userId: string) {
   return USER_STORAGE_PREFIX + userId + '_' + key;
 }
 
-function isValidUserId(id: string): boolean {
+function isValidUserId(id: string | null): id is string {
   return typeof id === 'string' && id.length > 0 && !id.includes(' ');
 }
 
@@ -425,16 +425,21 @@ export const storage = {
     return isValidUserId(userId) ? userId : '';
   },
 
+  setCurrentUserId(userId: string | null) {
+    if (userId && isValidUserId(userId)) {
+      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, userId);
+      this.init();
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+    }
+  },
+
   init() {
     const userId = this.getCurrentUserId();
-    const prefixed = userId ? prefixedKey : (key: string) => key;
+    const prefixed = (key: string) => userId ? prefixedKey(key, userId) : key;
     
     // Initialize with user-specific keys if user is logged in
-    if (userId) {
-      localStorage.setItem(prefixed(STORAGE_KEYS.IS_INITIALIZED, userId), 'true');
-    } else {
-      localStorage.setItem(STORAGE_KEYS.IS_INITIALIZED, 'true');
-    }
+    localStorage.setItem(prefixed(STORAGE_KEYS.IS_INITIALIZED), 'true');
   },
 
   resetToDefaults() {
@@ -454,7 +459,7 @@ export const storage = {
 
   clearAllData() {
     const userId = this.getCurrentUserId();
-    const base = userId ? prefixedKey : (key: string) => key;
+    const base = (key: string) => userId ? prefixedKey(key, userId) : key;
     
     localStorage.setItem(base(STORAGE_KEYS.SUBJECTS), JSON.stringify([]));
     localStorage.setItem(base(STORAGE_KEYS.CHAPTERS), JSON.stringify([]));

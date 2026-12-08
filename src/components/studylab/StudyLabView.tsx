@@ -29,7 +29,7 @@ import {
   QuestionAnswerRecord,
 } from '../../types';
 import { storage } from '../../services/storage';
-import { api, GeneratedNotesResponse, ExplainResponse, GroundedAskResponse, EvaluateAnswerResponse } from '../../services/api';
+import { api, platformRequest, GeneratedNotesResponse, ExplainResponse, GroundedAskResponse, EvaluateAnswerResponse } from '../../services/api';
 
 interface StudyLabViewProps {
   initialMaterialId?: string;
@@ -352,7 +352,7 @@ export const StudyLabView: React.FC<StudyLabViewProps> = ({
     const percentage = Math.round((correctCount / total) * 100);
     const timeSpentSeconds = Math.max(10, Math.round((Date.now() - quizStartTime) / 1000));
 
-    // Save attempt to persistent storage
+    setAiError(null);
     storage.addAttempt({
       quizId: activeQuiz.id || `quiz-${Date.now()}`,
       quizTitle: activeQuiz.title,
@@ -366,6 +366,19 @@ export const StudyLabView: React.FC<StudyLabViewProps> = ({
       answers: answersRecord,
       weakConceptsIdentified: weakConcepts,
     });
+    const subjectName = subjects.find((subject) => subject.id === currentMaterial.subjectId)?.name;
+    try {
+      await platformRequest('/api/students/me/assessments', 'POST', {
+        title: activeQuiz.title,
+        assessmentType: 'quiz',
+        score: correctCount,
+        maximumScore: total,
+        durationSeconds: timeSpentSeconds,
+        metadata: { percentage, subject: subjectName || 'Uncategorized' },
+      });
+    } catch (error: unknown) {
+      setAiError(`Quiz saved on this device, but could not be added to your parent/school progress records: ${error instanceof Error ? error.message : 'server sync failed'}`);
+    }
 
     setQuizResultSummary({
       score: correctCount,
@@ -373,7 +386,6 @@ export const StudyLabView: React.FC<StudyLabViewProps> = ({
       percentage,
     });
     setQuizSubmitted(true);
-    setAiError(null);
 
     // Confetti celebration if scored >= 75%
     if (percentage >= 75) {

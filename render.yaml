@@ -14,8 +14,22 @@ services:
       - key: STUDYOS_DATA_DIR
         value: /var/data/studyos
       - key: ALLOWED_ORIGIN
-        value: https://Pradyut-S1n5h.github.io
-      - key: JWT_SECRET
-        generateValue: true
+        value: https://pradyut-s1n5h.github.io
+      - key: APP_BASE_URL
+        sync: false
+      - key: PLATFORM_ADMIN_EMAILS
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_SECURE
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
